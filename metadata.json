@@ -1,0 +1,6 @@
+{
+  "name": "NutriSnap",
+  "description": "Suivi nutritionnel quotidien intelligent avec analyse photo par IA, journal des repas, galerie et graphiques de progression.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
