@@ -134,6 +134,7 @@ body[data-full="1"] #fab,body[data-full="1"] #nav{display:none}
 <div id="toast"></div>
 <input type="file" id="gcam" accept="image/*" capture="environment" hidden>
 <input type="file" id="ggal" accept="image/*" hidden>
+<input type="file" id="gmulti" accept="image/*" multiple hidden>
 <script>
 'use strict';
 /* ---------- utilitaires ---------- */
@@ -172,7 +173,7 @@ const toast=m=>{const t=$('#toast');t.textContent=m;t.classList.add('on');clearT
 const CATS=[['breakfast','Petit-déj.','☀️'],['lunch','Déjeuner','🍽️'],['dinner','Dîner','🌙'],['snack','Collation','🍎']];
 const catName=k=>(CATS.find(c=>c[0]===k)||CATS[1])[1];
 const catEmoji=k=>(CATS.find(c=>c[0]===k)||CATS[1])[2];
-const catByTime=()=>{const h=new Date().getHours();return h<11?'breakfast':h<15?'lunch':h<18?'snack':'dinner'};
+const catByTime=(h=new Date().getHours())=>{return h<11?'breakfast':h<15?'lunch':h<18?'snack':'dinner'};
 const KEYS=['calories','carbs','protein','fat'];
 const sumItems=its=>KEYS.reduce((o,k)=>(o[k]=its.reduce((a,i)=>a+(+i[k]||0),0),o),{});
 const sumMeals=ms=>sumItems(ms.flatMap(m=>m.items));
@@ -231,7 +232,7 @@ const per=(f,g)=>({calories:r1(f.calories*g/100),carbs:r1(f.carbs*g/100),protein
 const foodSummary=f=>`${Math.round(f.calories)} kcal · P ${r1(f.protein)} · G ${r1(f.carbs)} · L ${r1(f.fat)} / 100 g`;
 
 /* ---------- état et navigation ---------- */
-const S={page:'home',day:today(),filter:'all',draft:null,msg:'',range:7,ret:'home',guard:false,res:[],busy:false,stream:null};
+const S={page:'home',day:today(),filter:'all',draft:null,msg:'',range:7,ret:'home',guard:false,res:[],busy:false,stream:null,queue:[],qTotal:0};
 const TABS=['home','photos','progress','me'];
 let rt=0;
 function go(p){
@@ -241,7 +242,10 @@ function go(p){
 }
 function route(){
  const p=S.page;
- if(p==='edit'){const d=S.draft;if(d&&!d.id&&(d.photo||d.items.some(i=>!isBlank(i)))&&!confirm('Abandonner ce repas ?')){return}closeDraft();go(S.ret||'home')}
+ if(p==='edit'){const d=S.draft;
+  if(S.qTotal){if(!confirm("Arrêter l'import des photos ?"))return;endQueue()}
+  else if(d&&!d.id&&(d.photo||d.items.some(i=>!isBlank(i)))&&!confirm('Abandonner ce repas ?'))return;
+  closeDraft();go(S.ret||'home')}
  else if((p==='search'||p==='barcode')&&S.draft)go('edit');
  else go(S.ret||'home');
 }
@@ -300,6 +304,7 @@ const itemCard=(it,n)=>`<div class="card it" data-n="${n}"><div class="itop"><in
 pages.edit=async()=>{
  const d=S.draft,t=sumItems(d.items);
  return`<div class="top"><button class="ib" data-act="back" aria-label="Retour">${ic('left')}</button><h1>${d.id?'Modifier le repas':'Nouveau repas'}</h1>${d.id?`<button class="ib dng" data-act="del" aria-label="Supprimer">${ic('trash')}</button>`:'<span class="ib"></span>'}</div>
+ ${S.qTotal?`<div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:10px"><span>Import : photo <b>${S.qTotal-S.queue.length}</b> / ${S.qTotal}</span><button class="btn" style="width:auto;padding:8px 14px" data-act="qskip">Passer</button></div>`:''}
  ${d.photo?`<div class="ph"><img src="${d._u}" alt="Photo du repas"><div class="phb"><button data-act="cam">${ic('camera',16)} Reprendre</button><button data-act="gal">${ic('image',16)} Galerie</button></div></div><button class="btn ai" id="aib" data-act="analyze">${ic('spark',18)} Estimer avec l'IA</button>`
  :`<div class="row2"><button class="btn" data-act="cam">${ic('camera',18)} Prendre une photo</button><button class="btn" data-act="gal">${ic('image',18)} Galerie</button></div>`}
  <p class="msg" id="msg">${esc(S.msg)}</p>
@@ -316,16 +321,26 @@ function updTot(){
  [['tk',t.calories],['tp',t.protein],['tc',t.carbs],['tf',t.fat]].forEach(([id,v])=>{const e=$('#'+id);if(e)e.textContent=Math.round(v)});
 }
 function setMsg(t){S.msg=t;const e=$('#msg');if(e)e.textContent=t}
-async function onPhoto(file){
+function startImport(fs){
+ fs=fs.filter(f=>!f.type||f.type.startsWith('image/'));
+ if(!fs.length)return;
+ fs.sort((a,b)=>a.lastModified-b.lastModified);
+ if(S.draft)closeDraft();
+ S.queue=fs;S.qTotal=fs.length;nextInQueue();
+}
+function nextInQueue(){const f=S.queue.shift();S.draft=null;onPhoto(f,true)}
+function endQueue(){S.queue=[];S.qTotal=0}
+async function onPhoto(file,gal){
  if(!file)return;
  try{
   const blob=await shrink(file);
   if(!S.draft)S.draft=newDraft();
+  if(gal&&!S.draft.id&&file.lastModified){const t=new Date(file.lastModified);S.draft.date=isoDate(t);S.draft.time=pad(t.getHours())+':'+pad(t.getMinutes());S.draft.cat=catByTime(t.getHours())}
   setDraftPhoto(blob);S.msg='';
   const wasEdit=S.page==='edit';
-  if(wasEdit)await render(true);else go('edit');
+  if(wasEdit){await render();scrollTo(0,0)}else go('edit');
   if(cfg('key'))analyze(false);else setMsg("Photo enregistrée. Ajoute ta clé Gemini dans Moi pour une estimation automatique, ou remplis à la main.");
- }catch{toast('Image illisible')}
+ }catch{toast('Image illisible');if(S.qTotal){if(S.queue.length)nextInQueue();else{endQueue();go(S.ret||'home')}}}
 }
 async function analyze(manual){
  const d=S.draft;if(!d||!d.photo||S.busy)return;
@@ -357,7 +372,10 @@ async function save(){
  if(d.id)m.id=d.id;
  try{const k=await putMeal(m);if(d.id)mdrop(d.id);mdrop(k)}catch{toast("Échec de l'enregistrement");return}
  navigator.storage?.persist?.();
- const isNew=!d.id;S.day=m.date;closeDraft();toast('Repas enregistré ✓');go(isNew?'home':(S.ret||'home'));
+ const isNew=!d.id;S.day=m.date;closeDraft();toast('Repas enregistré ✓');
+ if(S.queue.length){nextInQueue();return}
+ if(S.qTotal){endQueue();go('photos');return}
+ go(isNew?'home':(S.ret||'home'));
 }
 async function del(){
  const d=S.draft;if(!d?.id||!confirm('Supprimer ce repas et sa photo ?'))return;
@@ -554,7 +572,8 @@ $('#sheet').innerHTML=`<div class="back" data-act="sheetClose"></div><div class=
  <button data-act="manual"><span class="ico">${ic('pencil',26)}</span>Saisie manuelle</button>
  <button data-act="scan"><span class="ico">${ic('camera',26)}</span>Scanner un repas</button>
  <button data-act="barcode"><span class="ico">${ic('barcode',26)}</span>Code-barres</button>
- <button class="wide" data-act="search"><span class="ico">${ic('search',26)}</span>Rechercher un aliment</button></div>`;
+ <button data-act="import"><span class="ico">${ic('image',26)}</span>Importer mes photos</button>
+ <button data-act="search"><span class="ico">${ic('search',26)}</span>Rechercher un aliment</button></div>`;
 document.addEventListener('click',e=>{
  const el=e.target.closest('[data-act]');if(!el)return;
  const a=el.dataset.act,D=el.dataset;
@@ -572,6 +591,8 @@ document.addEventListener('click',e=>{
   case 'recent':closeSheet();go('recent');break;
   case 'back':back();break;
   case 'edit':openEdit(+D.id);break;
+  case 'import':closeSheet();$('#gmulti').click();break;
+  case 'qskip':closeDraft();if(S.queue.length)nextInQueue();else{endQueue();go('photos')}break;
   case 'cam':$('#gcam').click();break;
   case 'gal':$('#ggal').click();break;
   case 'analyze':analyze(true);break;
@@ -606,7 +627,8 @@ document.addEventListener('change',e=>{
   if(it.grams>0&&g>0){const r=g/it.grams;['calories','carbs','protein','fat'].forEach(k=>{it[k]=Math.round(it[k]*r*10)/10;card.querySelector(`[data-f=${k}]`).value=r1(it[k])})}
   it.grams=g;t.value=r1(g);updTot();
  }
- else if(t.id==='gcam'||t.id==='ggal'){const f=t.files[0];t.value='';onPhoto(f)}
+ else if(t.id==='gcam'||t.id==='ggal'){const f=t.files[0];const gal=t.id==='ggal';t.value='';onPhoto(f,gal)}
+ else if(t.id==='gmulti'){const fs=[...t.files];t.value='';startImport(fs)}
  else if(t.id==='imp'){const f=t.files[0];t.value='';if(f)importData(f)}
  else if(t.dataset.g){const g=goals(),v=num(t.value,20000);if(v>0){g[t.dataset.g]=Math.round(v);setGoals(g)}t.value=goals()[t.dataset.g]}
  else if(t.dataset.th){setCfg('theme',t.value);document.documentElement.dataset.theme=t.value}
